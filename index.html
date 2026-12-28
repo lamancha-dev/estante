@@ -474,6 +474,12 @@
   .bar-track{height:10px; background:var(--panel-2); border-radius:6px; overflow:hidden;}
   .bar-fill{height:100%; background:var(--accent); border-radius:6px;}
   .bar-row .bar-track{flex:1;}
+  .card-progress{margin-top:4px;}
+  .card-progress .bar-track{height:5px;}
+  .card-progress .bar-label{font-size:10.5px; color:var(--text-dim); margin-top:2px; display:block;}
+  .detail-progress{margin:4px 0 14px 0;}
+  .detail-progress .bar-track{height:8px;}
+  .detail-progress .bar-label{font-size:12px; color:var(--text-dim); margin-top:4px; display:block; text-align:center;}
   .bar-row .bar-count{width:30px; text-align:right; color:var(--text-dim); font-size:12px;}
 
   @media (max-width:900px){
@@ -878,9 +884,17 @@
           </select>
         </div>
       </div>
+      <div class="field" id="currentPageField" style="display:none;">
+        <label>Página em que vai <span style="font-weight:400;color:var(--text-dim);">(enquanto está "A ler")</span></label>
+        <input type="number" id="f-currentPage" min="0" max="20000" placeholder="ex: 120">
+      </div>
       <div class="field" style="flex-direction:row; align-items:center; gap:8px;">
         <input type="checkbox" id="f-favorite" style="width:18px;height:18px;margin:0;">
         <label style="margin:0;" for="f-favorite">⭐ Marcar como favorito</label>
+      </div>
+      <div class="field">
+        <label>Recensão <span style="font-weight:400;color:var(--text-dim);">(a minha opinião sobre o livro, estilo Goodreads)</span></label>
+        <textarea id="f-review" placeholder="O que achou do livro — recomendaria? Porquê?"></textarea>
       </div>
       <div class="field">
         <label>Notas</label>
@@ -1661,6 +1675,12 @@
             ${seriesTxt ? `<span class="tag">${seriesTxt}</span>` : ''}
             ${(b.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}
           </div>
+          ${(b.status==='a-ler' && b.pages && b.currentPage) ? `
+            <div class="card-progress">
+              <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100,Math.round(b.currentPage/b.pages*100))}%;"></div></div>
+              <span class="bar-label">pág. ${b.currentPage}/${b.pages}</span>
+            </div>
+          ` : ''}
         </div>
       `;
       grid.appendChild(card);
@@ -2135,6 +2155,12 @@
   document.getElementById('f-author').addEventListener('change', refreshAuthorPhotoPreview);
   document.getElementById('f-author').addEventListener('blur', refreshAuthorPhotoPreview);
 
+  function toggleCurrentPageField(){
+    const show = document.getElementById('f-status').value === 'a-ler';
+    document.getElementById('currentPageField').style.display = show ? '' : 'none';
+  }
+  document.getElementById('f-status').addEventListener('change', toggleCurrentPageField);
+
   async function openForm(book){
     document.getElementById('formTitle').textContent = book ? 'Editar livro' : 'Adicionar livro';
     document.getElementById('f-id').value = book ? book.id : '';
@@ -2157,6 +2183,9 @@
     document.getElementById('f-notes').value = book ? book.notes||'' : '';
     document.getElementById('f-memories').value = book ? book.memories||'' : '';
     document.getElementById('f-quotes').value = book ? book.quotes||'' : '';
+    document.getElementById('f-review').value = book ? book.review||'' : '';
+    document.getElementById('f-currentPage').value = book ? (book.currentPage||'') : '';
+    toggleCurrentPageField();
     pendingCoverDataUrl = undefined;
     document.getElementById('f-cover').value = '';
     document.getElementById('f-cover-camera').value = '';
@@ -2700,7 +2729,9 @@
       rating: document.getElementById('f-rating').value ? parseInt(document.getElementById('f-rating').value) : null,
       notes: document.getElementById('f-notes').value.trim(),
       memories: document.getElementById('f-memories').value.trim(),
-      quotes: document.getElementById('f-quotes').value.trim()
+      quotes: document.getElementById('f-quotes').value.trim(),
+      review: document.getElementById('f-review').value.trim(),
+      currentPage: document.getElementById('f-status').value==='a-ler' ? (parseInt(document.getElementById('f-currentPage').value)||null) : null
     };
     if(!data.title || !data.author){ showToast('Título e autor são obrigatórios.'); return; }
     // Deteção de duplicados: mesmo ISBN, ou mesmo título+autor (ignorando maiúsculas/acentos de maior/menor).
@@ -2714,9 +2745,15 @@
       const continuar = confirm(`Já existe no acervo um livro igual ou muito parecido:\n"${dup.title}" — ${dup.author}\n\nQuer adicionar/guardar na mesma?`);
       if(!continuar) return;
     }
+    const existingBook = id ? books.find(b=>b.id===id) : null;
     if(data.status==='lido'){
-      const existing = id ? books.find(b=>b.id===id) : null;
-      if(!existing || existing.status!=='lido' || !existing.finishedAt){ data.finishedAt = Date.now(); }
+      if(!existingBook || existingBook.status!=='lido' || !existingBook.finishedAt){ data.finishedAt = Date.now(); }
+      // Mantém a data de início que já existia, para se poder ver quanto tempo durou a leitura.
+      if(existingBook && existingBook.startedAt) data.startedAt = existingBook.startedAt;
+    }
+    if(data.status==='a-ler'){
+      if(!existingBook || !existingBook.startedAt){ data.startedAt = Date.now(); }
+      else { data.startedAt = existingBook.startedAt; }
     }
     let bookId = id;
     if(id){
@@ -2748,6 +2785,17 @@
     const authorPhotoUrl = await getAuthorPhoto(b.author);
     const loan = activeLoan(b);
     const history = (b.loans||[]).slice().reverse();
+
+    let progressHtml = '';
+    if(b.status==='a-ler' && b.pages && b.currentPage){
+      const pct = Math.min(100, Math.round(b.currentPage / b.pages * 100));
+      progressHtml = `
+        <div class="detail-progress">
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%;"></div></div>
+          <span class="bar-label">Página ${b.currentPage} de ${b.pages} (${pct}%)</span>
+        </div>
+      `;
+    }
 
     let loanSection = '';
     if(loan){
@@ -2792,6 +2840,7 @@
       ${b.series ? `<p style="text-align:center;color:var(--accent);font-size:12.5px;font-weight:600;margin:0 0 4px 0;">${esc(b.series)}${b.seriesNumber?' — volume '+esc(b.seriesNumber):''}</p>` : ''}
       ${b.authorBio ? `<p style="text-align:center;color:var(--text-dim);font-size:12.5px;font-style:italic;margin:0 0 14px 0;line-height:1.5;">${esc(b.authorBio)}</p>` : '<div style="margin-bottom:14px;"></div>'}
       ${(b.tags&&b.tags.length) ? `<div class="card-tags" style="justify-content:center;margin-bottom:14px;">${b.tags.map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
+      ${progressHtml}
       <div class="detail-row"><span>Ano</span><span>${b.year||'—'}</span></div>
       <div class="detail-row"><span>Género</span><span>${esc(b.genre)||'—'}</span></div>
       <div class="detail-row"><span>Editora</span><span>${esc(b.publisher)||'—'}</span></div>
@@ -2800,7 +2849,10 @@
       <div class="detail-row"><span>Localização</span><span>${esc(b.location)||'—'}</span></div>
       <div class="detail-row"><span>Estado</span><span>${statusLabel}</span></div>
       <div class="detail-row"><span>Páginas</span><span>${b.pages||'—'}</span></div>
+      ${b.startedAt ? `<div class="detail-row"><span>Comecei a ler em</span><span>${fmtDate(b.startedAt)}</span></div>` : ''}
+      ${b.finishedAt ? `<div class="detail-row"><span>Terminei em</span><span>${fmtDate(b.finishedAt)}</span></div>` : ''}
       <div class="detail-row"><span>A minha nota</span><span>${b.rating ? '★'.repeat(b.rating)+'☆'.repeat(5-b.rating) : '—'}</span></div>
+      ${b.review ? `<div class="detail-row" style="flex-direction:column;align-items:flex-start;gap:4px;"><span>A minha recensão</span><span style="text-align:left;max-width:100%;white-space:pre-wrap;">${esc(b.review)}</span></div>` : ''}
       ${b.notes ? `<div class="detail-row" style="flex-direction:column;align-items:flex-start;gap:4px;"><span>Notas</span><span style="text-align:left;max-width:100%;white-space:pre-wrap;">${esc(b.notes)}</span></div>` : ''}
       ${b.memories ? `<div class="detail-row" style="flex-direction:column;align-items:flex-start;gap:4px;"><span>As minhas memórias</span><span style="text-align:left;max-width:100%;white-space:pre-wrap;font-style:italic;">${esc(b.memories)}</span></div>` : ''}
       ${b.quotes ? `<div class="detail-row" style="flex-direction:column;align-items:flex-start;gap:4px;"><span>Citações que me marcaram</span><span style="text-align:left;max-width:100%;white-space:pre-wrap;">${esc(b.quotes)}</span></div>` : ''}
@@ -2891,13 +2943,14 @@
   }
   document.getElementById('btnExportCsv').onclick = ()=>{
     try{
-      const cols = ['title','author','isbn','publisher','year','genre','tags','series','seriesNumber','language','location','status','rating','pages','favorite','notes'];
-      const header = ['Título','Autor','ISBN','Editora','Ano','Género','Etiquetas','Série','Nº Volume','Idioma','Localização','Estado','Nota','Páginas','Favorito','Notas'];
+      const cols = ['title','author','isbn','publisher','year','genre','tags','series','seriesNumber','language','location','status','rating','pages','currentPage','favorite','notes','review','startedAt','finishedAt'];
+      const header = ['Título','Autor','ISBN','Editora','Ano','Género','Etiquetas','Série','Nº Volume','Idioma','Localização','Estado','Nota','Páginas','Página atual','Favorito','Notas','Recensão','Data de início','Data de fim'];
       const rows = [header.join(',')];
       books.forEach(b=>{
         const row = cols.map(c=>{
           if(c==='tags') return csvField((b.tags||[]).join('; '));
           if(c==='favorite') return csvField(b.favorite ? 'Sim' : 'Não');
+          if(c==='startedAt' || c==='finishedAt') return csvField(b[c] ? fmtDate(b[c]) : '');
           return csvField(b[c]);
         });
         rows.push(row.join(','));
